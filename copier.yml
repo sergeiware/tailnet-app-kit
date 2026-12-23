@@ -36,7 +36,7 @@ kit_repository:
 kit_tag:
   type: str
   help: "Tag of tailnet-app-kit both dependencies pin"
-  default: "v0.2.0"
+  default: "v0.3.0"
 
 kit_path:
   type: str
