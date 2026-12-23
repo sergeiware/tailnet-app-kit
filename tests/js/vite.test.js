@@ -64,7 +64,7 @@ describe("memberConfig", () => {
       expect(readFileSync(join(dist, name)).equals(readFileSync(join(directory, "icons", name))), name).toBe(true);
     }
     const html = readFileSync(join(dist, "index.html"), "utf8");
-    expect(html).toContain('<link rel="manifest" href="/fleet-ops/manifest.webmanifest">');
+    expect(html).toContain('<link rel="manifest" href="/fleet-ops/manifest.webmanifest" crossorigin="use-credentials">');
     expect(html).toContain('<link rel="apple-touch-icon" href="/fleet-ops/apple-touch-icon.png">');
     expect(html).toContain('<meta name="theme-color" content="#0f172a">');
     const urls = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(([, url]) => url).filter((url) => !url.startsWith("./"));
