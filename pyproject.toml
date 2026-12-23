@@ -17,7 +17,7 @@ tailnet-app-kit = "tailnet_app_kit.cli:main"
 dev = [
     "pytest>=8",
     "httpx>=0.27",
-    "mutmut==3.10.0",
+    "mutmut>=3.10.0",
     "copier>=9.19",
 ]
 
