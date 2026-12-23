@@ -72,7 +72,7 @@ def build_static(directory: Path, breaks: set[str]) -> Path:
     password = '<input type="password" name="p">' if "WA-3" in breaks else ""
     (directory / "index.html").write_text(
         "<!doctype html><html><head>"
-        f'<link rel="manifest" href="/{APP}/manifest.webmanifest">'
+        f'<link rel="manifest" href="/{APP}/manifest.webmanifest" crossorigin="use-credentials">'
         f'<link rel="icon" href="/{APP}/favicon.svg">'
         f'<script src="/{APP}/app.js"></script></head>'
         f"<body><p>fixture</p>{password}{extra}</body></html>"
@@ -767,3 +767,15 @@ def test_given_an_unreachable_url_when_checked_remotely_then_it_says_unreachable
     assert result.returncode != 0
     assert "unreachable" in result.stderr
     assert not out.exists()
+
+
+def test_given_a_manifest_link_without_credentials_when_parsed_then_it_is_flagged():
+    from tailnet_app_kit.check import _Links
+
+    plain = _Links()
+    plain.feed('<link rel="manifest" href="/a/manifest.webmanifest">')
+    assert plain.manifest == "/a/manifest.webmanifest"
+    assert plain.manifest_credentials is False
+    sent = _Links()
+    sent.feed('<link rel="manifest" href="/a/m.webmanifest" crossorigin="use-credentials">')
+    assert sent.manifest_credentials is True

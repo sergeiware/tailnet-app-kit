@@ -23,7 +23,7 @@ function headTags(declaration) {
   const base = `/${declaration.id}/`;
   const tag = (name, attrs) => ({ tag: name, attrs, injectTo: "head" });
   return [
-    tag("link", { rel: "manifest", href: `${base}${MANIFEST_FILE}` }),
+    tag("link", { rel: "manifest", href: `${base}${MANIFEST_FILE}`, crossorigin: "use-credentials" }),
     tag("link", { rel: "icon", href: `${base}favicon.ico`, sizes: "48x48" }),
     tag("link", { rel: "icon", href: `${base}favicon.svg`, type: "image/svg+xml" }),
     tag("link", { rel: "apple-touch-icon", href: `${base}apple-touch-icon.png` }),

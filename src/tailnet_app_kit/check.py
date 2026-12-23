@@ -99,6 +99,7 @@ class _Links(HTMLParser):
         self.scripts: list[str] = []
         self.anchors: list[str] = []
         self.manifest: str | None = None
+        self.manifest_credentials = False
         self.password = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -107,6 +108,7 @@ class _Links(HTMLParser):
             self.password = True
         if tag == "link" and "manifest" in values.get("rel", "").split():
             self.manifest = values.get("href")
+            self.manifest_credentials = values.get("crossorigin") == "use-credentials"
         if tag == "script" and values.get("src"):
             self.scripts.append(values["src"])
             self.assets.append(values["src"])
@@ -238,6 +240,8 @@ def _wa10(site: Site) -> dict[str, str]:
     if found is None:
         return outcome(False, 'no <link rel="manifest"> with a JSON manifest')
     manifest, url = found
+    if not site.links().manifest_credentials:
+        return outcome(False, 'the manifest link needs crossorigin="use-credentials"')
     expected = {"start_url": ".", "scope": ".", "display": "standalone"}
     for key in ("name", "short_name", "theme_color", "background_color"):
         if not manifest.get(key):
