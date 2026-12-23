@@ -318,6 +318,17 @@ def _wa13(site: Site) -> dict[str, str]:
     return outcome(True, "no response registers or serves a worker")
 
 
+def _wa18(site: Site) -> dict[str, str]:
+    bodies = {site.base: site.get(site.base).body}
+    for href in site.links().scripts:
+        bodies[href] = site.get(href).body
+    for where, body in bodies.items():
+        for marker in contract.OLD_SHELL_MARKERS:
+            if marker.encode() in body:
+                return outcome(False, f"{where} carries the old shell page ({marker!r})")
+    return outcome(True, f"{len(bodies)} responses carry none of the old shell's text")
+
+
 REMOTE_CHECKS: dict[str, Callable[[Site], dict[str, str]]] = {
     "WA-3": _wa3,
     "WA-4": _wa4,
@@ -327,6 +338,7 @@ REMOTE_CHECKS: dict[str, Callable[[Site], dict[str, str]]] = {
     "WA-11": _wa11,
     "WA-12": _wa12,
     "WA-13": _wa13,
+    "WA-18": _wa18,
 }
 
 
