@@ -224,7 +224,6 @@ const live = createLiveClient({
   onChange: ({ data, stale, ageSeconds }) => render(data, stale, formatAge(ageSeconds)),
 });
 live.start();
-refreshButton.onclick = () => live.refresh();
 ```
 
 It resolves `api/events` and `api/state` against the page's base URL, so they carry the `/<id>/`
@@ -233,3 +232,19 @@ stream on each poll, returning to SSE as soon as it answers. When a read fails i
 data, marks it stale and retries after 1, 2, 4 ... seconds up to `maxBackoffSeconds`. `refresh()`
 fetches at once and resets the age. Pass the declaration's `poll_interval_seconds` and
 `max_backoff_seconds`.
+
+Apps carry no refresh button. The client refetches once, even when `visibilitychange`, `pageshow`
+(restored from the back-forward cache) and `online` fire together after a return, and replaces the
+data in place so scroll position and open items stay. After every return or `refresh()` it
+dispatches a `tailnet:refresh` event on `window` (`REFRESH_EVENT`), so an app with its own cache,
+such as react-query, can invalidate it.
+
+`attachPullToRefresh` from `@tailnet-app-kit/core/pull` adds the pull-down gesture for the
+installed app only (standalone display mode); in a browser tab it does nothing, because the browser
+has its own. It refetches data and never reloads the page. Real iPhone behaviour is unconfirmed.
+
+`createUpdateGate` from `@tailnet-app-kit/core/update` holds a waiting service-worker update (use
+`registerType: "prompt"`) until nothing is focused, no form is marked `data-unsaved`, no dialog is
+open, and the page is hidden or just opened. It saves the path and scroll position first and
+`restorePlace()` puts them back after the reload. After 10 minutes of waiting it calls `onNotice`
+so the app can show a "New version ready" line.
