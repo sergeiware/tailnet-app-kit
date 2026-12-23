@@ -20,6 +20,14 @@
       "types": "./js/vite.d.ts",
       "import": "./js/vite.js"
     },
+    "./update": {
+      "types": "./js/update.d.ts",
+      "import": "./js/update.js"
+    },
+    "./pull": {
+      "types": "./js/pull.d.ts",
+      "import": "./js/pull.js"
+    },
     "./client": {
       "types": "./js/client.d.ts",
       "import": "./js/client.js"

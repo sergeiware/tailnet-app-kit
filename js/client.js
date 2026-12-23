@@ -1,5 +1,7 @@
 import contract from "./contract.json" with { type: "json" };
 
+export const REFRESH_EVENT = "tailnet:refresh";
+
 function positive(name, value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     throw new Error(`${name} must be a positive number of seconds, got ${JSON.stringify(value)}`);
@@ -15,6 +17,9 @@ export function createLiveClient({
   EventSource = globalThis.EventSource,
   fetch = (...args) => globalThis.fetch(...args),
   now = () => Date.now(),
+  doc = globalThis.document,
+  win = globalThis.window,
+  returnWindowMs = 1500,
 } = {}) {
   const interval = positive("pollIntervalSeconds", pollIntervalSeconds) * 1000;
   const cap = positive("maxBackoffSeconds", maxBackoffSeconds) * 1000;
@@ -118,23 +123,62 @@ export function createLiveClient({
     }
   }
 
+  let lastReturn = -Infinity;
+  let returning = false;
+
+  function announce() {
+    const Event = win?.CustomEvent ?? globalThis.CustomEvent;
+    if (win?.dispatchEvent && Event) win.dispatchEvent(new Event(REFRESH_EVENT));
+  }
+
+  async function returned() {
+    if (stopped || returning || now() - lastReturn < returnWindowMs) return;
+    lastReturn = now();
+    returning = true;
+    try {
+      closeStream();
+      openStream();
+      await read(stateUrl);
+      announce();
+    } finally {
+      returning = false;
+    }
+  }
+
+  const onVisible = () => {
+    if (doc?.visibilityState === "visible") returned();
+  };
+  const onShow = (event) => {
+    if (event?.persisted) returned();
+  };
+  const onOnline = () => returned();
+
   return {
     start() {
       if (!stopped) return;
       stopped = false;
+      doc?.addEventListener?.("visibilitychange", onVisible);
+      win?.addEventListener?.("pageshow", onShow);
+      win?.addEventListener?.("online", onOnline);
       if (typeof EventSource === "function") openStream();
       else enterPoll();
     },
     stop() {
       stopped = true;
+      doc?.removeEventListener?.("visibilitychange", onVisible);
+      win?.removeEventListener?.("pageshow", onShow);
+      win?.removeEventListener?.("online", onOnline);
       clearTimeout(timer);
       timer = null;
       closeStream();
       view.mode = "idle";
     },
-    refresh() {
-      return read(`${stateUrl}?refresh=1`);
+    async refresh() {
+      const ok = await read(`${stateUrl}?refresh=1`);
+      announce();
+      return ok;
     },
+    returned,
     ageSeconds,
     state: snapshot,
   };

@@ -248,3 +248,63 @@ describe("createLiveClient over a real server", () => {
     }
   });
 });
+
+describe("return from the background", () => {
+  function targets() {
+    const make = () => {
+      const listeners = {};
+      return {
+        listeners,
+        addEventListener: (name, fn) => (listeners[name] ??= new Set()).add(fn),
+        removeEventListener: (name, fn) => listeners[name]?.delete(fn),
+        dispatchEvent: vi.fn(),
+        fire: (name, event = {}) => [...(listeners[name] ?? [])].forEach((fn) => fn(event)),
+      };
+    };
+    const doc = make();
+    doc.visibilityState = "visible";
+    return { doc, win: make() };
+  }
+
+  it("fetches once when visibilitychange, pageshow and online fire together", async () => {
+    const world = harness();
+    const { doc, win } = targets();
+    const client = world.client({ doc, win, returnWindowMs: 5000 });
+    client.start();
+    await vi.advanceTimersByTimeAsync(5);
+    const before = world.polls().length;
+    doc.fire("visibilitychange");
+    win.fire("pageshow", { persisted: true });
+    win.fire("online");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(world.polls().length - before).toBe(1);
+    client.stop();
+  });
+
+  it("ignores a hidden page and a fresh (non-restored) pageshow", async () => {
+    const world = harness();
+    const { doc, win } = targets();
+    const client = world.client({ doc, win });
+    client.start();
+    await vi.advanceTimersByTimeAsync(5);
+    const before = world.polls().length;
+    doc.visibilityState = "hidden";
+    doc.fire("visibilitychange");
+    win.fire("pageshow", { persisted: false });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(world.polls().length).toBe(before);
+    client.stop();
+  });
+
+  it("removes its listeners on stop and announces a refresh", async () => {
+    const world = harness();
+    const { doc, win } = targets();
+    const client = world.client({ doc, win });
+    client.start();
+    await client.returned();
+    expect(win.dispatchEvent).toHaveBeenCalledTimes(1);
+    client.stop();
+    expect(doc.listeners.visibilitychange.size).toBe(0);
+    expect(win.listeners.online.size).toBe(0);
+  });
+});
