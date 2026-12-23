@@ -1,6 +1,6 @@
 {
   "name": "@tailnet-app-kit/core",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Node and Vite half of tailnet-app-kit: member headers, health, the Vite member preset, the live-refresh client and icon generation",
   "license": "BSD-3-Clause",
   "type": "module",
