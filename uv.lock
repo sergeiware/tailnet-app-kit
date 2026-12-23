@@ -1099,7 +1099,7 @@ provides-extras = ["fastapi"]
 dev = [
     { name = "copier", specifier = ">=9.19" },
     { name = "httpx", specifier = ">=0.27" },
-    { name = "mutmut", specifier = "==3.10.0" },
+    { name = "mutmut", specifier = ">=3.10.0" },
     { name = "pytest", specifier = ">=8" },
 ]
 
