@@ -39,6 +39,12 @@ REPORT_ENV = "TAILNET_APP_KIT_REPORT"
 
 CHECK_VERSION = "1"
 
+OLD_SHELL_MARKERS: tuple[str, ...] = (
+    "This page could not be displayed",
+    "App switcher",
+    "App Portal home",
+)
+
 CLAUSE_KINDS: dict[str, tuple[str, ...]] = {
     "WA-1": ("host",),
     "WA-2": ("host",),
@@ -56,6 +62,7 @@ CLAUSE_KINDS: dict[str, tuple[str, ...]] = {
     "WA-14": ("repo",),
     "WA-15": ("repo",),
     "WA-16": ("repo",),
+    "WA-18": ("remote",),
 }
 
 RECORDED_CLAUSES: tuple[str, ...] = tuple(CLAUSE_KINDS)

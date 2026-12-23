@@ -80,6 +80,8 @@ def build_static(directory: Path, breaks: set[str]) -> Path:
     script = (
         "navigator.serviceWorker.register('sw.js');"
         if "WA-13" in breaks
+        else "document.title='This page could not be displayed.';"
+        if "WA-18" in breaks
         else "console.log('ok');"
     )
     (directory / "app.js").write_text(script)
@@ -572,6 +574,7 @@ BREAKS = [
     ("WA-11", "remote"),
     ("WA-12", "host"),
     ("WA-13", "remote"),
+    ("WA-18", "remote"),
     ("host:WA-13", "host"),
     ("shell:WA-13", "host"),
     *[(f"repo:{clause}", "repo") for clause in REPO_CLAUSES],
