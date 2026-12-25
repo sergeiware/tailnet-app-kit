@@ -141,7 +141,7 @@ def test_given_reader_raises_when_streaming_then_error_event_and_stream_stays_op
     assert failed == [
         (
             contract.SSE_ERROR_EVENT,
-            {"error": "ConnectionError: upstream is down", "stale": True},
+            {"error": "ConnectionError: the read failed", "stale": True},
         )
     ]
     assert recovered[0][0] == contract.SSE_STATE_EVENT
@@ -165,7 +165,7 @@ def test_given_cached_state_when_polled_then_cache_serves_and_refresh_rereads(
         assert refreshed.headers[name] == value
 
 
-def test_given_upstream_fails_when_state_polled_then_503_stale_naming_the_error(
+def test_given_upstream_fails_when_state_polled_then_503_names_only_the_error_type(
     served,
 ):
     base, upstream, _ = served
@@ -174,9 +174,10 @@ def test_given_upstream_fails_when_state_polled_then_503_stale_naming_the_error(
     assert response.status_code == 503
     assert response.headers["content-type"] == "application/json"
     assert response.json() == {
-        "error": "ConnectionError: upstream is down",
+        "error": "ConnectionError: the read failed",
         "stale": True,
     }
+    assert "upstream is down" not in response.text
     assert response.headers["Cache-Control"] == "no-store"
 
 

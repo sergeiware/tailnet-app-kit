@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 from . import contract
+
+logger = logging.getLogger(__name__)
 
 
 KEEPALIVE_SECONDS = 15.0
@@ -59,7 +62,8 @@ class CachedReader:
             else:
                 data = await asyncio.to_thread(self.read)
         except Exception as exc:
-            self._error = f"{type(exc).__name__}: {exc}"
+            logger.exception("upstream read failed")
+            self._error = f"{type(exc).__name__}: the read failed"
         else:
             self._error = None
             self._version += 1
