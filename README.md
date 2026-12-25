@@ -134,6 +134,19 @@ if __name__ == "__main__":
 `run_member` refuses any bind address that is not loopback. The FastAPI half needs the `fastapi`
 extra: `uv add "tailnet-app-kit[fastapi]"`.
 
+`attach_member` also refuses, with 403, the requests a hostile web page could send to the app:
+
+- a request whose `Host` is not a name of the app, which stops DNS rebinding. Allowed names are
+  loopback, any IP address, this machine's tailnet name (asked from tailscaled, full or short) and
+  the names in `TAILNET_APP_ALLOWED_HOSTS`, separated by commas.
+- a write or a websocket from another site. A browser's `Sec-Fetch-Site: same-origin` passes, and
+  so does an `Origin` that is an allowed name. A program that sends neither header passes.
+
+Behind a proxy that rewrites `Host` but keeps the public `Origin`, set `TAILNET_APP_ALLOWED_HOSTS`
+to the public name in the app's binding `environment` if its pages open websockets or must work in
+browsers that do not send `Sec-Fetch-Site`. An app that is not a member can use the same check:
+`app.add_middleware(tailnet_app_kit.request_guard.RequestGuard, allowed_hosts=[...])`.
+
 ## In a Node server
 
 The npm package `@tailnet-app-kit/core` is the JavaScript half, built from the same repository.
