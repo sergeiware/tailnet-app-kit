@@ -17,6 +17,7 @@ from .declaration import (
     load_declaration,
     validate_declaration,
 )
+from .request_guard import RequestGuard
 
 
 def security_headers(kind: str) -> dict[str, str]:
@@ -195,6 +196,7 @@ def attach_member(
         )
 
     app.add_exception_handler(Exception, server_error)
+    app.add_middleware(RequestGuard)
     allowed = None if allowlist is None else frozenset(allowlist)
     app.add_middleware(
         _HeadersMiddleware,

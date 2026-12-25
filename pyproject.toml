@@ -1,6 +1,6 @@
 [project]
 name = "tailnet-app-kit"
-version = "0.3.1"
+version = "0.3.2"
 description = "Serve, supervise, health-check and verify internal web apps behind tailscale serve"
 readme = "README.md"
 requires-python = ">=3.11"
