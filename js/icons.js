@@ -10,6 +10,10 @@ export { ICON_FILES, ICON_SOURCE };
 
 const preset = {
   ...minimal2023Preset,
+  apple: {
+    ...minimal2023Preset.apple,
+    padding: 0,
+  },
   assetName(type, size) {
     if (type === "apple") return "apple-touch-icon.png";
     if (type === "maskable") return `maskable-icon-${size.width}x${size.height}.png`;
