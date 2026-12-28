@@ -462,8 +462,9 @@ def run_repo(
     )
     receipts.write_json(state_dir / "repo-receipt.json", receipt)
     _print(results)
-    if completed.returncode not in (0, 1):
+    if completed.returncode:
         print(f"check: the test command exited {completed.returncode}", file=sys.stderr)
+        return 1
     return 0 if all(value["result"] == "pass" for value in results.values()) else 1
 
 
