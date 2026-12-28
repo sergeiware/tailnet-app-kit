@@ -182,7 +182,7 @@ def _check(args: argparse.Namespace) -> int:
         )
     except (BindingError, DeclarationError) as exc:
         return _fail(str(exc))
-    return check.run_host(target)
+    return check.run_host(target, lock_timeout=args.lock_timeout)
 
 
 def _icons_command(directory: Path, override: str | None) -> list[str] | None:
@@ -273,6 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     checker.add_argument("--out", type=Path)
     checker.add_argument("--repo", action="store_true")
     checker.add_argument("--host", action="store_true")
+    checker.add_argument("--lock-timeout", type=float, default=60.0)
     checker.add_argument("--app")
     checker.add_argument("--binding", type=Path)
     checker.add_argument("--machine")

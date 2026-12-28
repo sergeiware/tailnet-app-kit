@@ -90,6 +90,18 @@ host lock is held, 5 when the Serve config changed outside the command, 6 when t
 check failed and the command undid its own field, 7 when that undo failed, and 8 when the LocalAPI
 socket is missing or not writable.
 
+`check --host` currently uses systemd user units only; it has no launchd or other service-manager
+check path. Its restart and forced-crash probes share one lock per user unit, using the existing
+file-lock mechanism. Only these disruptive probes hold the lock. Another check waits up to
+60 seconds; `--lock-timeout SECONDS` changes that bound. A timeout fails the probes without
+changing the unit. A unit already down when the probes begin stays down and fails the check.
+Before each restart or forced crash, the check runs `systemctl --user reset-failed <id>.service`
+so repeated checks do not exhaust the unit's start limit. Each probe restores an active unit
+in a `finally` guard if it leaves the unit down, including on a Python exception or keyboard
+interrupt. A failed recovery fails the check and prints the unit and the repair commands:
+`systemctl --user reset-failed <id>.service && systemctl --user start <id>.service`.
+The guard cannot run after an uncatchable process kill or host shutdown.
+
 ## Deploying the portal shell
 
 The portal shell is the one app served at the root route `/`. Its binding row sets

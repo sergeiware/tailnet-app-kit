@@ -46,6 +46,10 @@ class FetchError(Exception):
     pass
 
 
+class ServiceError(Exception):
+    pass
+
+
 def outcome(passed: bool, detail: str) -> dict[str, str]:
     return {"result": "pass" if passed else "fail", "detail": detail}
 
@@ -325,7 +329,9 @@ def _wa18(site: Site) -> dict[str, str]:
     for where, body in bodies.items():
         for marker in contract.OLD_SHELL_MARKERS:
             if marker.encode() in body:
-                return outcome(False, f"{where} carries the old shell page ({marker!r})")
+                return outcome(
+                    False, f"{where} carries the old shell page ({marker!r})"
+                )
     return outcome(True, f"{len(bodies)} responses carry none of the old shell's text")
 
 
@@ -497,6 +503,8 @@ def _systemctl(*args: str) -> str:
         timeout=60,
         check=False,
     )
+    if args[0] in {"reset-failed", "restart", "start"} and completed.returncode:
+        raise ServiceError(f"systemctl --user {shlex.join(args)} failed")
     return completed.stdout.strip()
 
 
@@ -657,6 +665,7 @@ def _host_wa7(target: HostTarget) -> dict[str, str]:
         owner = "unknown"
     if owner != target.user:
         return outcome(False, f"pid {pid} runs as {owner}, not {target.user}")
+    _systemctl("reset-failed", target.unit)
     os.kill(pid, 9)
     if not _replaced(target, pid):
         return outcome(
@@ -729,6 +738,7 @@ def _host_wa12(target: HostTarget) -> dict[str, str]:
     if before is None:
         return outcome(False, "the upstream serves no manifest")
     previous = _main_pid(target)
+    _systemctl("reset-failed", target.unit)
     _systemctl("restart", target.unit)
     if not _replaced(target, previous):
         return outcome(False, "the app did not answer after a restart")
@@ -822,8 +832,68 @@ def _started_at(pid: int) -> str | None:
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def run_host(target: HostTarget) -> int:
-    results = {clause: HOST_CHECKS[clause](target) for clause in HOST_CHECKS}
+def _recover_service(target: HostTarget) -> None:
+    repair = (
+        f"systemctl --user reset-failed {target.unit} && "
+        f"systemctl --user start {target.unit}"
+    )
+    try:
+        if _systemctl("is-active", target.unit) == "active":
+            return
+        _systemctl("reset-failed", target.unit)
+        _systemctl("start", target.unit)
+        if _systemctl("is-active", target.unit) != "active":
+            raise ServiceError("the unit is still down")
+    except (OSError, subprocess.SubprocessError, ServiceError) as exc:
+        raise ServiceError(
+            f"{target.unit} could not be restored; repair with: {repair}"
+        ) from exc
+
+
+def _host_probes(target: HostTarget, lock_timeout: float) -> dict[str, dict[str, str]]:
+    clauses = ("WA-12", "WA-7")
+    lock = Path("/tmp") / f"tailnet-app-kit-{os.getuid()}" / f"{target.unit}.check.lock"
+    with serve.host_lock(lock, lock_timeout) as acquired:
+        if not acquired:
+            return {
+                clause: outcome(
+                    False,
+                    f"another check holds the lock for {target.unit}; "
+                    f"timed out after {lock_timeout:g} s; nothing was changed",
+                )
+                for clause in clauses
+            }
+        if _systemctl("is-active", target.unit) != "active":
+            return {
+                clause: outcome(False, f"{target.unit} was already down; not started")
+                for clause in clauses
+            }
+        results = {}
+        for clause in clauses:
+            try:
+                try:
+                    results[clause] = HOST_CHECKS[clause](target)
+                finally:
+                    _recover_service(target)
+            except (ServiceError, OSError, subprocess.SubprocessError) as exc:
+                detail = (
+                    str(exc) if isinstance(exc, ServiceError) else type(exc).__name__
+                )
+                results[clause] = outcome(False, f"{target.unit}: {detail}")
+            if _systemctl("is-active", target.unit) != "active":
+                for remaining in clauses:
+                    results.setdefault(remaining, results[clause])
+                break
+        return results
+
+
+def run_host(target: HostTarget, *, lock_timeout: float = 60.0) -> int:
+    results = _host_probes(target, lock_timeout)
+    results.update(
+        (clause, check(target))
+        for clause, check in HOST_CHECKS.items()
+        if clause not in results
+    )
     ordered = {clause: results[clause] for clause in contract.clauses_of_kind("host")}
     pid = _main_pid(target)
     started = _started_at(pid) if pid else None
