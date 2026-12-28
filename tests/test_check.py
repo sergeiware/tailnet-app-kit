@@ -139,6 +139,8 @@ import pytest
 
 def pytest_collection_modifyitems(items):
     for item in items:
+        if not hasattr(item, "callspec"):
+            continue
         clause = item.callspec.params["clause"]
         item.add_marker(pytest.mark.tailnet_app_kit_clause(clause))
 """
@@ -811,6 +813,19 @@ def test_given_a_conforming_deployment_when_all_three_checks_run_then_each_exits
     assert receipts.parse_time(record["checked_at"]) > receipts.parse_time(
         remote_receipt["checked_at"]
     )
+
+
+def test_given_passing_clauses_when_an_unmarked_test_fails_then_the_repo_check_fails(
+    deploy,
+):
+    deployment = deploy()
+    (deployment.repo / "tests" / "test_unmarked.py").write_text(
+        "def test_unmarked():\n    assert False\n"
+    )
+    repo = deployment.repo_check()
+    assert set(_lines(repo).values()) == {"pass"}
+    assert repo.returncode == 1
+    assert "the test command exited 1" in repo.stderr
 
 
 BREAKS = [
