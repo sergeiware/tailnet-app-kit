@@ -356,11 +356,16 @@ def check_against_binding(
         *(("dependencies", entry) for entry in declaration.dependencies),
         *(("start", entry) for entry in declaration.start),
     ]
+    hosts = {machine for other in binding.rows for machine in other.machines}
+    product_names = {PurePath(row.repo_path).name} - hosts - set(binding.state_roots)
     for word in _private_words(row, binding, declaration.id):
         pattern = re.compile(
             rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])", re.IGNORECASE
         )
         for key, value in fields:
+            if word in product_names and key in {"title", "short_name"}:
+                if value.casefold() == word.casefold():
+                    continue
             if pattern.search(value):
                 raise DeclarationError(
                     key, f"{value!r} names the host binding value {word!r}"
