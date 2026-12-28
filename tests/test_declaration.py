@@ -88,6 +88,8 @@ def _binding(tmp_path, **kwargs):
         ("start", ["uv", "run", "example-host"]),
         ("start", ["uv", "run", "secrets-run"]),
         ("id", "fleetbox-ui"),
+        ("title", "Fleetbox board"),
+        ("dependencies", ["fleetbox"]),
     ],
 )
 def test_given_a_value_naming_a_binding_word_when_deployed_then_it_fails_naming_the_field(
@@ -102,6 +104,34 @@ def test_given_a_value_naming_a_binding_word_when_deployed_then_it_fails_naming_
             declaration, binding.row("fleet-ops", "example-host"), binding
         )
     assert raised.value.key == key
+
+
+@pytest.mark.parametrize("key", ["title", "short_name"])
+def test_given_a_product_named_like_its_checkout_when_deployed_then_it_passes(
+    tmp_path, key
+):
+    binding = _binding(tmp_path)
+    declaration = validate_declaration({**example_declaration_data(), key: "Fleetbox"})
+    row = binding.row("fleet-ops", "example-host")
+    assert check_against_binding(declaration, row, binding) is None
+
+
+def test_given_a_checkout_named_like_the_host_when_titled_so_then_it_fails(tmp_path):
+    path = tmp_path / "web-apps.toml"
+    path.write_text(
+        binding_text(
+            state_root=tmp_path / "state", repo_path="/srv/user/src/example-host"
+        )
+    )
+    binding = load_binding(path)
+    declaration = validate_declaration(
+        {**example_declaration_data(), "title": "example-host"}
+    )
+    with pytest.raises(DeclarationError) as raised:
+        check_against_binding(
+            declaration, binding.row("fleet-ops", "example-host"), binding
+        )
+    assert raised.value.key == "title"
 
 
 def test_given_an_id_equal_to_its_checkout_name_when_deployed_then_it_passes(tmp_path):
