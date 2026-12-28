@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import struct
 import sys
 import threading
+import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
 import zlib
@@ -17,12 +20,13 @@ import pytest
 import yaml
 
 from localapi_stub import LocalAPIStub, config_with
-from tailnet_app_kit import contract, receipts
+from tailnet_app_kit import check, contract, receipts, serve
 from tailnet_app_kit_test_helpers import (
     EXAMPLE_DECLARATION,
     TESTS,
     binding_text,
     free_port,
+    managed_run,
     managed_spawn,
     run_cli,
     stop_process,
@@ -141,13 +145,30 @@ def pytest_collection_modifyitems(items):
 
 SYSTEMCTL = """#!/bin/sh
 state="{state}"
+echo "$*" >> "$state/commands"
 case "$*" in
+  *"is-active"*".service"*)
+    if test -e "$state/down"; then echo inactive; else echo active; fi ;;
+  *"reset-failed"*)
+    if test -e "$state/reset-fails"; then exit 1; fi
+    echo 0 > "$state/starts" ;;
+  "--user start "*|"--user restart "*)
+    count=$(cat "$state/starts" 2>/dev/null || echo 0)
+    count=$((count + 1))
+    echo "$count" > "$state/starts"
+    if test "$count" -gt 5 || test -e "$state/restart-down"; then
+      touch "$state/down"
+      if test -e "$state/start-fails"; then exit 1; fi
+      case "$*" in *"restart "*) exit 1 ;; esac
+    fi
+    test ! -e "$state/down" || unlink "$state/down"
+    touch "$state/restart"
+    kill "$(cat "$state/pid")" ;;
   *"show"*"MainPID"*) cat "$state/pid" ;;
   *"show"*) cat "$state/props" ;;
   *"is-enabled"*"-health.timer"*) cat "$state/timer-enabled" ;;
   *"is-active"*"-health.timer"*) cat "$state/timer-active" ;;
   *"is-enabled"*) echo enabled ;;
-  *"restart"*) touch "$state/restart"; kill "$(cat "$state/pid")" ;;
 esac
 """
 
@@ -459,7 +480,7 @@ class Deployment:
             timeout=300,
         )
 
-    def host_check(self):
+    def host_check(self, *extra):
         return run_cli(
             "check",
             "--host",
@@ -477,6 +498,7 @@ class Deployment:
             self.kit,
             "--user",
             os.environ.get("USER", "user"),
+            *extra,
             env=self.env,
             timeout=300,
         )
@@ -521,6 +543,237 @@ def _lines(result) -> dict[str, str]:
         if clause.startswith("WA-"):
             found[clause] = rest.split(":", 1)[0]
     return found
+
+
+@pytest.fixture
+def command_host(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "webapp.toml").write_text(DECLARATION)
+    binding = tmp_path / "binding.toml"
+    binding.write_text(binding_text(state_root=tmp_path / "state", repo_path=repo))
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "pid").write_text("0\n")
+    script = (
+        SYSTEMCTL.format(state=stubs)
+        .replace(
+            'kill "$(cat "$state/pid")"',
+            'pid=$(cat "$state/pid"); echo $((pid + 1)) > "$state/pid"',
+        )
+        .replace('*"is-enabled"*) echo enabled', '*"is-enabled"*) echo disabled')
+    )
+    (stubs / "systemctl").write_text(script)
+    (stubs / "systemctl").chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{stubs}:{os.environ['PATH']}")
+    monkeypatch.setattr(os, "getuid", lambda: 100000 + os.getpid())
+
+    def response(url, *args, **kwargs):
+        if url.endswith("healthz"):
+            body = b'{"revision":"test","status":"ok"}'
+        elif url.endswith("manifest.webmanifest"):
+            body = b'{"start_url":".","scope":"."}'
+        else:
+            body = b'<link rel="manifest" href="manifest.webmanifest">'
+        return check.Response(200, {}, body, 0.0)
+
+    monkeypatch.setattr(check, "fetch", response)
+    monkeypatch.setattr(serve.LocalAPI, "get_config", lambda self: ({}, "test"))
+
+    def host_check(*extra):
+        return run_cli(
+            "check",
+            "--host",
+            "--app",
+            APP,
+            "--binding",
+            str(binding),
+            "--machine",
+            "example-host",
+            "--systemd-dir",
+            str(tmp_path / "units"),
+            *extra,
+        )
+
+    return SimpleNamespace(stubs=stubs, host_check=host_check, tmp=tmp_path)
+
+
+def test_host_lifecycle_repeated_checks_do_not_exhaust_start_limit(command_host):
+    deployment = command_host
+    (deployment.stubs / "starts").write_text("5\n")
+    lock = Path("/tmp") / f"tailnet-app-kit-{os.getuid()}" / f"{APP}.service.check.lock"
+    identity = None
+    for _ in range(3):
+        result = deployment.host_check()
+        assert _lines(result)["WA-12"] == "pass", result.stdout + result.stderr
+        stat = lock.stat()
+        current = (stat.st_ino, stat.st_mtime_ns)
+        if identity is None:
+            identity = current
+        assert current == identity
+    commands = (deployment.stubs / "commands").read_text().splitlines()
+    for index, command in enumerate(commands):
+        if command == f"--user restart {APP}.service":
+            assert f"--user reset-failed {APP}.service" in commands[:index]
+    assert not (deployment.stubs / "down").exists()
+
+
+@pytest.mark.parametrize("failure", ["restart-down", "start-fails", "reset-fails"])
+def test_host_lifecycle_failed_commands_recover_or_name_repair(command_host, failure):
+    deployment = command_host
+    (deployment.stubs / "restart-down").touch()
+    (deployment.stubs / failure).touch()
+    result = deployment.host_check()
+    assert result.returncode != 0
+    assert _lines(result)["WA-12"] == "fail"
+    commands = (deployment.stubs / "commands").read_text()
+    if failure == "start-fails":
+        assert (deployment.stubs / "down").exists()
+        assert f"systemctl --user reset-failed {APP}.service" in result.stdout
+        assert f"systemctl --user start {APP}.service" in result.stdout
+    elif failure == "reset-fails":
+        assert f"--user restart {APP}.service" not in commands
+    else:
+        assert f"--user start {APP}.service" in commands
+        assert not (deployment.stubs / "down").exists()
+
+
+@pytest.mark.parametrize("exception", [KeyboardInterrupt, RuntimeError])
+def test_host_lifecycle_exception_after_restart_restores_unit(
+    command_host, monkeypatch, exception
+):
+    deployment = command_host
+
+    def interrupted(command, *args, **kwargs):
+        result = managed_run(
+            command,
+            cwd=kwargs.get("cwd"),
+            env=kwargs.get("env"),
+            timeout=kwargs.get("timeout"),
+            check=kwargs.get("check", False),
+        )
+        if command[:3] == ["systemctl", "--user", "restart"]:
+            (deployment.stubs / "down").touch()
+            raise exception("interrupted after restart")
+        return result
+
+    monkeypatch.setattr(
+        check,
+        "subprocess",
+        SimpleNamespace(
+            run=interrupted,
+            SubprocessError=subprocess.SubprocessError,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
+    with pytest.raises(exception):
+        deployment.host_check()
+    assert not (deployment.stubs / "down").exists()
+    assert f"--user start {APP}.service" in (deployment.stubs / "commands").read_text()
+
+
+def test_host_lifecycle_initially_down_unit_is_not_started(command_host):
+    deployment = command_host
+    (deployment.stubs / "down").touch()
+    result = deployment.host_check()
+    assert result.returncode != 0
+    assert "already down" in result.stdout
+    commands = (deployment.stubs / "commands").read_text()
+    assert f"--user restart {APP}.service" not in commands
+    assert f"--user start {APP}.service" not in commands
+    assert (deployment.stubs / "down").exists()
+
+
+def test_host_lifecycle_crash_probe_resets_counter_before_kill(
+    command_host, monkeypatch
+):
+    deployment = command_host
+    script = deployment.stubs / "systemctl"
+    script.write_text(
+        script.read_text()
+        .replace("echo $((pid + 1))", f"echo {os.getpid()}")
+        .replace('*"is-enabled"*) echo disabled', '*"is-enabled"*) echo enabled')
+    )
+    (deployment.stubs / "props").write_text(
+        "Restart=on-failure\nRestartUSec=5s\nStartLimitBurst=5\n"
+        "StartLimitIntervalUSec=5min\nTimeoutStopUSec=15s\n"
+    )
+    loginctl = deployment.stubs / "loginctl"
+    loginctl.write_text("#!/bin/sh\necho yes\n")
+    loginctl.chmod(0o755)
+
+    def kill(pid, signal):
+        assert pid == os.getpid()
+        assert signal == 9
+        with (deployment.stubs / "commands").open("a") as commands:
+            commands.write("kill\n")
+        (deployment.stubs / "pid").write_text(f"{os.getppid()}\n")
+
+    monkeypatch.setattr(os, "kill", kill)
+    result = deployment.host_check()
+    assert _lines(result)["WA-7"] == "pass", result.stdout
+    commands = (deployment.stubs / "commands").read_text().splitlines()
+    assert commands[commands.index("kill") - 1] == f"--user reset-failed {APP}.service"
+
+
+def test_host_lifecycle_lock_wait_is_bounded_and_changes_nothing(command_host):
+    deployment = command_host
+    lock = Path("/tmp") / f"tailnet-app-kit-{os.getuid()}" / f"{APP}.service.check.lock"
+    with serve.host_lock(lock, 0) as acquired:
+        assert acquired
+        result = deployment.host_check("--lock-timeout", "0.1")
+    assert result.returncode != 0
+    assert f"lock for {APP}.service" in result.stdout
+    assert "timed out after 0.1 s" in result.stdout
+    commands = (deployment.stubs / "commands").read_text()
+    assert "--user reset-failed" not in commands
+    assert "--user restart" not in commands
+    assert "--user start " not in commands
+
+
+def test_host_lifecycle_another_units_lock_does_not_block_the_check(command_host):
+    lock = Path("/tmp") / f"tailnet-app-kit-{os.getuid()}" / "other.service.check.lock"
+    with serve.host_lock(lock, 0) as acquired:
+        assert acquired
+        result = command_host.host_check("--lock-timeout", "0.1")
+    assert _lines(result)["WA-12"] == "pass", result.stdout
+
+
+def test_host_lifecycle_two_checks_cannot_restart_the_same_unit_together(command_host):
+    deployment = command_host
+    script = deployment.stubs / "systemctl"
+    script.write_text(
+        script.read_text().replace(
+            '"--user start "*|"--user restart "*)',
+            '"--user start "*|"--user restart "*)\n'
+            '    if test -e "$state/hold"; then\n'
+            "      for attempt in 1 2 3 4 5 6 7 8 9 10; do\n"
+            '        test -e "$state/hold" || break\n'
+            "        sleep 0.1\n"
+            "      done\n"
+            "    fi",
+        )
+    )
+    hold = deployment.stubs / "hold"
+    hold.touch()
+    answers = []
+    first = threading.Thread(target=lambda: answers.append(deployment.host_check()))
+    first.start()
+    try:
+        deadline = time.monotonic() + 5
+        commands = deployment.stubs / "commands"
+        while not commands.exists() or "--user restart" not in commands.read_text():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        second = deployment.host_check("--lock-timeout", "0.05")
+        assert "timed out after 0.05 s" in second.stdout
+    finally:
+        hold.unlink()
+        first.join(timeout=10)
+    assert not first.is_alive()
+    assert _lines(answers[0])["WA-12"] == "pass"
+    assert commands.read_text().count(f"--user restart {APP}.service") == 1
 
 
 def test_given_a_conforming_deployment_when_all_three_checks_run_then_each_exits_0_and_the_record_holds_every_clause(
@@ -780,5 +1033,7 @@ def test_given_a_manifest_link_without_credentials_when_parsed_then_it_is_flagge
     assert plain.manifest == "/a/manifest.webmanifest"
     assert plain.manifest_credentials is False
     sent = _Links()
-    sent.feed('<link rel="manifest" href="/a/m.webmanifest" crossorigin="use-credentials">')
+    sent.feed(
+        '<link rel="manifest" href="/a/m.webmanifest" crossorigin="use-credentials">'
+    )
     assert sent.manifest_credentials is True
