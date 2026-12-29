@@ -1040,6 +1040,156 @@ def test_given_an_unreachable_url_when_checked_remotely_then_it_says_unreachable
     assert not out.exists()
 
 
+def test_remote_explicit_app_must_match_path(tmp_path):
+    out = tmp_path / "conformance.json"
+    result = run_cli(
+        "check", f"http://localhost/{APP}/", "--app", "other-app", "--out", str(out)
+    )
+    assert result.returncode == 2
+    assert "does not match --app other-app" in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("mode", ["--repo", "--host"])
+def test_remote_url_with_local_mode_is_refused(tmp_path, mode):
+    out = tmp_path / "conformance.json"
+    result = run_cli(
+        "check", "http://localhost/", "--app", APP, mode, "--out", str(out)
+    )
+    assert result.returncode == 2
+    assert "cannot be combined" in result.stderr
+    assert not out.exists()
+
+
+def test_remote_root_without_app_is_refused(tmp_path):
+    out = tmp_path / "conformance.json"
+    result = run_cli("check", "http://localhost/", "--out", str(out))
+    assert result.returncode == 2
+    assert "names no /<id>/ path" in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("root", [False, True])
+def test_remote_explicit_app_passes_for_its_base_path(deploy, tmp_path, root):
+    deployment = deploy()
+    assert deployment.repo_check().returncode == 0
+    assert deployment.host_check().returncode == 0
+    prefix = "/" if root else f"/{APP}/"
+    if root:
+        index = tmp_path / "static" / "index.html"
+        index.write_text(index.read_text().replace(f"/{APP}/", "/"))
+    url = f"http://127.0.0.1:{deployment.port}/" if root else deployment.proxy.url
+    out = tmp_path / "remote" / "conformance.json"
+    result = run_cli("check", url, "--app", APP, "--out", str(out))
+    assert result.returncode == 0, result.stdout + result.stderr
+    remote = json.loads((out.parent / "remote-receipt.json").read_text())
+    assert remote["app"] == APP
+    assert prefix in remote["clauses"]["WA-4"]["detail"]
+    assert prefix in remote["clauses"]["WA-12"]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("broken", "clause"),
+    [
+        ("health", "WA-6"),
+        ("missing-asset", "WA-4"),
+        ("external-asset", "WA-4"),
+        ("password", "WA-3"),
+    ],
+)
+def test_remote_root_keeps_health_asset_and_signin_checks(
+    deploy, tmp_path, broken, clause
+):
+    deployment = deploy({"WA-6"} if broken == "health" else set())
+    index = tmp_path / "static" / "index.html"
+    page = index.read_text().replace(f"/{APP}/", "/")
+    if broken == "missing-asset":
+        page = page.replace("/app.js", "/missing.js")
+    elif broken == "external-asset":
+        page = '<script src="https://assets.example/app.js"></script>'
+    elif broken == "password":
+        page += '<input type="password">'
+    index.write_text(page)
+    out = tmp_path / "remote" / "conformance.json"
+    result = run_cli(
+        "check", f"http://127.0.0.1:{deployment.port}/", "--app", APP, "--out", str(out)
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    remote = json.loads((out.parent / "remote-receipt.json").read_text())
+    assert remote["clauses"][clause]["result"] == "fail"
+
+
+@pytest.mark.parametrize(
+    ("path", "broken", "clause"),
+    [
+        ("/", "", None),
+        (f"/{APP}/", "", None),
+        (f"/{APP}/", "implicit", None),
+        ("/", "loopback", None),
+        ("/", "health", "WA-6"),
+        ("/", "missing-asset", "WA-4"),
+        ("/", "external-asset", "WA-4"),
+        ("/", "redirect", "WA-3"),
+        ("/", "password", "WA-3"),
+        ("/", "port", "WA-12"),
+    ],
+)
+def test_remote_url_contract_at_fetch_boundary(
+    tmp_path, monkeypatch, path, broken, clause
+):
+    static = build_static(tmp_path / "static", set())
+    _, found = _valid_set()
+    page = (static / "index.html").read_text().replace(f"/{APP}/", path)
+    if broken == "missing-asset":
+        page = page.replace("app.js", "missing.js")
+    elif broken == "external-asset":
+        page = '<script src="https://assets.example/app.js"></script>'
+    elif broken == "password":
+        page += '<input type="password">'
+    host = "localhost:8443" if broken == "loopback" else "site.example"
+    base = f"https://{host}{':8443' if broken == 'port' else ''}{path}"
+
+    def fetch(url):
+        relative = url.removeprefix(base)
+        status, headers = (
+            200,
+            {k.lower(): v for k, v in contract.SECURITY_HEADERS.items()},
+        )
+        if relative == "healthz":
+            body = json.dumps(
+                {
+                    "app": "other-app" if broken == "health" else APP,
+                    "revision": "rev-1",
+                    "status": "ok",
+                }
+            ).encode()
+        elif relative == contract.RECEIPTS_ROUTE.lstrip("/"):
+            body = json.dumps({k: found[k] for k in ("repo", "host")}).encode()
+        elif not relative:
+            body = page.encode()
+            if broken == "redirect":
+                status, headers["location"] = 302, "/signin"
+        elif url.startswith(base) and (static / relative).is_file():
+            body = (static / relative).read_bytes()
+        else:
+            status, body = 404, b""
+        return check.Response(status, headers, body, 0.01)
+
+    monkeypatch.setattr(check, "fetch", fetch)
+    out = tmp_path / "remote" / "conformance.json"
+    app_args = [] if broken == "implicit" else ["--app", APP]
+    result = run_cli("check", base, *app_args, "--out", str(out))
+    assert result.returncode == (1 if clause else 0), result.stdout + result.stderr
+    remote = json.loads((out.parent / "remote-receipt.json").read_text())
+    if clause:
+        assert remote["clauses"][clause]["result"] == "fail"
+    else:
+        assert remote["app"] == APP
+        assert all(value["result"] == "pass" for value in remote["clauses"].values())
+        assert f"carry {path} and answer 200" in remote["clauses"]["WA-4"]["detail"]
+        assert f"stable at {path}" in remote["clauses"]["WA-12"]["detail"]
+
+
 def test_given_a_manifest_link_without_credentials_when_parsed_then_it_is_flagged():
     from tailnet_app_kit.check import _Links
 
