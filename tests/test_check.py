@@ -1061,12 +1061,6 @@ def test_remote_url_with_local_mode_is_refused(tmp_path, mode):
     assert not out.exists()
 
 
-def test_repo_with_explicit_app_is_refused():
-    result = run_cli("check", "--repo", "--app", APP)
-    assert result.returncode == 2
-    assert "--app cannot be combined with --repo" in result.stderr
-
-
 def test_remote_root_without_app_is_refused(tmp_path):
     out = tmp_path / "conformance.json"
     result = run_cli("check", "http://localhost/", "--out", str(out))

@@ -155,8 +155,6 @@ def _check(args: argparse.Namespace) -> int:
         return check.run_remote(args.url, args.out, app_id=args.app)
     if args.repo == args.host:
         return _fail("check needs exactly one of <url>, --repo or --host")
-    if args.repo and args.app is not None:
-        return _fail("check --app cannot be combined with --repo")
     if not (args.binding and args.machine):
         return _fail("check --repo and --host need --binding and --machine")
     try:
