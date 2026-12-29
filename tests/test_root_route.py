@@ -8,7 +8,7 @@ import pytest
 
 from localapi_stub import WEB_KEY, LocalAPIStub, config_with
 from tailnet_app_kit import check, contract
-from tailnet_app_kit.declaration import load_binding
+from tailnet_app_kit.declaration import BindingError, load_binding
 from tailnet_app_kit_test_helpers import (
     EXAMPLE_DECLARATION,
     binding_text,
@@ -214,3 +214,119 @@ def test_given_the_shell_row_marked_root_when_host_wa2_runs_then_it_judges_the_r
         assert (result["result"] == "pass") is passed, result
     finally:
         stub.stop()
+
+
+GATEWAY_PORT = 8098
+OTHER_LISTENERS = {
+    f"{WEB_KEY.rsplit(':', 1)[0]}:8095": {
+        "Handlers": {"/": {"Proxy": f"http://127.0.0.1:{GATEWAY_PORT}"}}
+    },
+    f"{WEB_KEY.rsplit(':', 1)[0]}:8446": {
+        "Handlers": {"/": {"Proxy": "http://127.0.0.1:13773"}}
+    },
+}
+
+
+def _fronted(tmp_path: Path) -> Path:
+    path = _binding(tmp_path)
+    path.write_text(
+        path.read_text().replace(
+            "root = true", f"root = true\nfront_port = {GATEWAY_PORT}"
+        )
+    )
+    return path
+
+
+def _with_other_listeners(handlers: dict[str, str]) -> dict:
+    config = config_with(handlers)
+    config["Web"] = {**OTHER_LISTENERS, **config["Web"]}
+    return config
+
+
+def _host(tmp_path: Path, stub: LocalAPIStub, binding: Path):
+    return check.load_host_target(
+        load_binding(binding),
+        SHELL,
+        "example-host",
+        stub.socket_path,
+        tmp_path / "systemd",
+        "tailnet-app-kit",
+        "user",
+    )
+
+
+def test_given_a_gateway_before_the_shell_when_applied_then_the_root_route_maps_to_the_gateway(
+    tmp_path,
+):
+    stub = LocalAPIStub(_with_other_listeners(MEMBERS)).start()
+    try:
+        binding = _fronted(tmp_path)
+        assert _serve(stub, binding).returncode == 0
+        assert _handlers(stub)["/"] == {"Proxy": f"http://127.0.0.1:{GATEWAY_PORT}"}
+        again = _serve(stub, binding)
+        assert "already maps" in again.stdout
+        assert len([r for r in stub.requests if r[0] == "POST"]) == 1
+    finally:
+        stub.stop()
+
+
+@pytest.mark.parametrize("action", ["apply", "remove"])
+def test_given_a_root_on_other_listeners_when_the_shell_route_changes_then_they_stay(
+    tmp_path, action
+):
+    members = (
+        MEMBERS
+        if action == "apply"
+        else {"/": f"http://127.0.0.1:{SHELL_PORT}", **MEMBERS}
+    )
+    stub = LocalAPIStub(_with_other_listeners(members)).start()
+    try:
+        result = _serve(stub, _binding(tmp_path), action)
+        assert result.returncode == 0, result.stderr
+        assert ("/" in _handlers(stub)) is (action == "apply")
+        web = stub.config["Web"]
+        assert {key: web.get(key) for key in OTHER_LISTENERS} == OTHER_LISTENERS
+    finally:
+        stub.stop()
+
+
+@pytest.mark.parametrize(
+    ("root_port", "extra", "passed"),
+    [
+        (GATEWAY_PORT, {}, True),
+        (SHELL_PORT, {}, False),
+        (GATEWAY_PORT, {"/open": f"http://127.0.0.1:{SHELL_PORT}"}, False),
+    ],
+    ids=["through-the-gateway", "around-the-gateway", "second-direct-route"],
+)
+def test_given_a_gateway_before_the_shell_when_host_wa2_runs_then_only_the_gateway_passes(
+    tmp_path, root_port, extra, passed
+):
+    stub = LocalAPIStub(
+        _with_other_listeners(
+            {"/": f"http://127.0.0.1:{root_port}", **extra, **MEMBERS}
+        )
+    ).start()
+    try:
+        found = check._host_wa2(_host(tmp_path, stub, _fronted(tmp_path)))
+        assert (found["result"] == "pass") is passed, found
+    finally:
+        stub.stop()
+
+
+@pytest.mark.parametrize(
+    ("keys", "problem"),
+    [
+        ("front_port = 8098", "only the row that sets root"),
+        ("root = true\nfront_port = 80", "front_port must be"),
+        (f"root = true\nfront_port = {SHELL_PORT}", "front_port must be"),
+        ("root = true\nfront_port = true", "front_port must be"),
+    ],
+)
+def test_given_a_wrong_front_port_when_loaded_then_validation_refuses_it(
+    tmp_path, keys, problem
+):
+    path = _binding(tmp_path, root=False)
+    path.write_text(path.read_text().replace("alert_command", f"{keys}\nalert_command"))
+    with pytest.raises(BindingError, match=problem):
+        load_binding(path)

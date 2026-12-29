@@ -19,6 +19,7 @@ DEFAULT_SOCKET = "/var/run/tailscale/tailscaled.sock"
 CONFIG_PATH = "/localapi/v0/serve-config"
 STATUS_PATH = "/localapi/v0/status"
 LOCK_TIMEOUT_SECONDS = 60.0
+APPS_LISTENER = ":443"
 
 OK = 0
 CONFLICT = 3
@@ -151,8 +152,8 @@ def handlers(config: dict) -> dict[tuple[str, str], dict]:
 
 
 def handler_at(config: dict, path: str) -> dict | None:
-    for (_, handler_path), handler in handlers(config).items():
-        if handler_path == path:
+    for (web_key, handler_path), handler in handlers(config).items():
+        if web_key.endswith(APPS_LISTENER) and handler_path == path:
             return handler
     return None
 
@@ -168,7 +169,11 @@ def _port_of(proxy: object) -> int | None:
 
 
 def _others(config: dict, path: str) -> dict[tuple[str, str], dict]:
-    return {key: value for key, value in handlers(config).items() if key[1] != path}
+    return {
+        key: value
+        for key, value in handlers(config).items()
+        if key[1] != path or not key[0].endswith(APPS_LISTENER)
+    }
 
 
 def _canonical(value: object) -> str:
@@ -189,7 +194,7 @@ def _set_handler(
 ) -> dict:
     result = copy.deepcopy(config)
     webs = result.setdefault("Web", {})
-    for key in list(webs):
+    for key in [key for key in webs if key.endswith(APPS_LISTENER)]:
         current = (webs[key] or {}).get("Handlers") or {}
         if path in current:
             del current[path]
@@ -207,16 +212,16 @@ def _set_handler(
 
 def _key_of(config: dict, path: str) -> str | None:
     for web_key, handler_path in handlers(config):
-        if handler_path == path:
+        if web_key.endswith(APPS_LISTENER) and handler_path == path:
             return web_key
     return None
 
 
 def _web_key(config: dict, api: LocalAPI) -> str:
     for key in config.get("Web") or {}:
-        if key.endswith(":443"):
+        if key.endswith(APPS_LISTENER):
             return key
-    return f"{api.dns_name()}:443"
+    return f"{api.dns_name()}{APPS_LISTENER}"
 
 
 def _save(path: Path, config: dict, etag: str) -> None:
@@ -228,11 +233,17 @@ def _save(path: Path, config: dict, etag: str) -> None:
 
 class _Run:
     def __init__(
-        self, api: LocalAPI, app_id: str, port: int, state_dir: Path, root: bool
+        self,
+        api: LocalAPI,
+        app_id: str,
+        port: int,
+        state_dir: Path,
+        root: bool,
+        front_port: int | None,
     ) -> None:
         self.api = api
         self.path = ROOT_PATH if root else f"/{app_id}"
-        self.upstream = f"http://127.0.0.1:{port}"
+        self.upstream = f"http://127.0.0.1:{port if front_port is None else front_port}"
         self.port = port
         self.before_file = state_dir / "serve-before.json"
         self.after_file = state_dir / "serve-after.json"
@@ -346,8 +357,9 @@ def apply(
     lock_path: Path,
     lock_timeout: float = LOCK_TIMEOUT_SECONDS,
     root: bool = False,
+    front_port: int | None = None,
 ) -> Outcome:
-    run = _Run(api, app_id, port, state_dir, root)
+    run = _Run(api, app_id, port, state_dir, root, front_port)
 
     def action() -> Outcome:
         before, etag = run.snapshot()
@@ -374,8 +386,9 @@ def remove(
     lock_path: Path,
     lock_timeout: float = LOCK_TIMEOUT_SECONDS,
     root: bool = False,
+    front_port: int | None = None,
 ) -> Outcome:
-    run = _Run(api, app_id, port, state_dir, root)
+    run = _Run(api, app_id, port, state_dir, root, front_port)
 
     def action() -> Outcome:
         before, etag = run.snapshot()

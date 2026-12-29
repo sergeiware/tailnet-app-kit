@@ -33,6 +33,8 @@ from .generate import Context, registry_entry, render
 FETCH_TIMEOUT = 10.0
 RECOVERY_SECONDS = 15.0
 REFUSAL_SECONDS = 30.0
+PROC_ROOT = Path("/proc")
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 UNIT_PROPERTIES = {
     "Restart": "on-failure",
     "RestartUSec": "5s",
@@ -493,7 +495,7 @@ class HostTarget:
 
     @property
     def upstream(self) -> str:
-        return f"http://127.0.0.1:{self.row.port}"
+        return f"http://127.0.0.1:{self.row.serve_port}"
 
 
 def _systemctl(*args: str) -> str:
@@ -570,6 +572,22 @@ def _listeners(pid: int) -> set[tuple[str, int]]:
     return found
 
 
+def _unit_pids(pid: int, unit: str) -> set[int]:
+    try:
+        lines = (PROC_ROOT / str(pid) / "cgroup").read_text().splitlines()
+        group = next(line[3:] for line in lines if line.startswith("0::"))
+        parts = Path(group.lstrip("/")).parts
+        root = CGROUP_ROOT.joinpath(*parts[: parts.index(unit) + 1])
+        members = {
+            int(member)
+            for listing in root.rglob("cgroup.procs")
+            for member in listing.read_text().split()
+        }
+    except (OSError, StopIteration, ValueError):
+        return {pid}
+    return members | {pid}
+
+
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -582,11 +600,13 @@ def _start_command(target: HostTarget) -> list[str]:
 
 def _host_wa1(target: HostTarget) -> dict[str, str]:
     pid = _main_pid(target)
-    listening = _listeners(pid)
+    listening = set().union(
+        *(_listeners(member) for member in _unit_pids(pid, target.unit))
+    )
     if listening != {("127.0.0.1", target.row.port)}:
         return outcome(
             False,
-            f"pid {pid} listens on {sorted(listening)}, not only 127.0.0.1:{target.row.port}",
+            f"{target.unit} (pid {pid}) listens on {sorted(listening)}, not only 127.0.0.1:{target.row.port}",
         )
     port = _free_port()
     with tempfile.TemporaryDirectory(prefix="tak-refusal-") as scratch:
@@ -629,7 +649,8 @@ def _host_wa2(target: HostTarget) -> dict[str, str]:
     if handler != {"Proxy": target.upstream}:
         return outcome(False, f"{path} maps to {handler!r}, not {target.upstream}")
     for (web_key, other), value in serve.handlers(config).items():
-        if other != path and serve._port_of(value.get("Proxy")) == target.row.port:
+        mapped = other == path and web_key.endswith(serve.APPS_LISTENER)
+        if not mapped and serve._port_of(value.get("Proxy")) == target.row.port:
             return outcome(
                 False, f"{web_key}{other} also maps to port {target.row.port}"
             )
