@@ -119,7 +119,10 @@ root = true
 
 `serve apply` and `serve remove` then write and remove `/` instead of `/<id>`, and `check --host`
 judges WA-2 and WA-9 against `/`. Validation refuses `root` on any other app's row, so a member app
-can never take over the root route. The shell serves the registry itself, so `generate` writes no
+can never take over the root route. If a gateway on the host stands before the shell, name its loopback
+port with `front_port` in the same row: `/` then maps to the gateway, while the unit and the health
+probe keep `port`. Only the HTTPS listener on port 443 is read or written, so a `/` on another
+listener stays as it is. The shell serves the registry itself, so `generate` writes no
 registry row for it.
 
 ## Retiring and re-enabling an app

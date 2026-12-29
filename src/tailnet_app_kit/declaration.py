@@ -38,7 +38,14 @@ INTEGER_RANGES = {
 DECLARATION_KEYS = frozenset((*REQUIRED_KEYS, *DEFAULTS))
 
 ROW_REQUIRED = ("app", "port", "machines", "repo_path", "alert_command")
-ROW_OPTIONAL = ("environment", "exec_wrapper", "environment_file", "enabled", "root")
+ROW_OPTIONAL = (
+    "environment",
+    "exec_wrapper",
+    "environment_file",
+    "enabled",
+    "root",
+    "front_port",
+)
 ROW_KEYS = frozenset((*ROW_REQUIRED, *ROW_OPTIONAL))
 HOST_KEYS = frozenset(("state_root", "registry"))
 
@@ -80,6 +87,11 @@ class AppRow:
     environment_file: str = ""
     enabled: bool = True
     root: bool = False
+    front_port: int | None = None
+
+    @property
+    def serve_port(self) -> int:
+        return self.port if self.front_port is None else self.front_port
 
     @property
     def route(self) -> str:
@@ -263,6 +275,21 @@ def _row(index: int, raw: object) -> AppRow:
         raise BindingError(
             f"[[app]] row {name!r} sets root; only the {contract.SHELL_APP!r} shell's row may own {contract.ROOT_PATH}"
         )
+    front_port = raw.get("front_port")
+    if front_port is not None:
+        if not root:
+            raise BindingError(
+                f"[[app]] row {name!r} sets front_port; only the row that sets root may put a gateway before {contract.ROOT_PATH}"
+            )
+        if (
+            isinstance(front_port, bool)
+            or not isinstance(front_port, int)
+            or not 1024 <= front_port <= 65535
+            or front_port == port
+        ):
+            raise BindingError(
+                f"[[app]] row {name!r} front_port must be an integer from 1024 to 65535 other than port"
+            )
     return AppRow(
         app=raw["app"],
         port=port,
@@ -274,6 +301,7 @@ def _row(index: int, raw: object) -> AppRow:
         environment_file=raw.get("environment_file", ""),
         enabled=enabled,
         root=root,
+        front_port=front_port,
     )
 
 
