@@ -125,6 +125,18 @@ probe keep `port`. Only the HTTPS listener on port 443 is read or written, so a 
 listener stays as it is. The shell serves the registry itself, so `generate` writes no
 registry row for it.
 
+To check an app served at `/` from outside its host, supply its declared id:
+
+```bash
+tailnet-app-kit check https://example-host.tailnet.example/ --app portal --out conformance.json
+```
+
+Without `--app`, the URL must still name a `/<id>/` path. For a pathed URL, an explicit
+`--app` must match the path's id; a mismatch exits 2. WA-4 checks assets under the site's
+base path (`/` or `/<id>/`), and local assets must answer 200. WA-12 reports that same
+prefix and still refuses explicit ports except on loopback hosts. Redirects and sign-ins
+still fail WA-3, and `/healthz` must name the supplied app.
+
 ## Retiring and re-enabling an app
 
 Setting `enabled = false` in an app's binding row retires it: the deploy disables and masks

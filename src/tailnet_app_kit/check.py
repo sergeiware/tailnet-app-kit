@@ -184,7 +184,7 @@ def _wa3(site: Site) -> dict[str, str]:
 
 
 def _wa4(site: Site) -> dict[str, str]:
-    prefix = f"/{site.app_id}/"
+    prefix = urlsplit(site.base).path
     links = site.links()
     local = [href for href in links.assets if not urlsplit(href).netloc]
     if not local:
@@ -299,7 +299,7 @@ def _wa12(site: Site) -> dict[str, str]:
         "::1",
     ):
         return outcome(False, f"the URL carries port {parts.port}")
-    if parts.path != f"/{site.app_id}/":
+    if parts.path not in ("/", f"/{site.app_id}/"):
         return outcome(False, f"the URL path is {parts.path}, not /{site.app_id}/")
     found = site.manifest()
     if (
@@ -310,7 +310,7 @@ def _wa12(site: Site) -> dict[str, str]:
         return outcome(False, "the manifest start_url or scope is not '.'")
     return outcome(
         site.get(site.base).status == 200,
-        "the URL is stable and the manifest scope is '.'",
+        f"the URL is stable at {parts.path} and the manifest scope is '.'",
     )
 
 
@@ -355,13 +355,19 @@ def _print(results: Mapping[str, Mapping[str, str]]) -> None:
         print(f"{clause} {result['result']}: {result.get('detail', '')}")
 
 
-def run_remote(url: str, out: Path) -> int:
+def run_remote(url: str, out: Path, app_id: str | None = None) -> int:
     base = url if url.endswith("/") else f"{url}/"
     segments = [part for part in urlsplit(base).path.split("/") if part]
-    if not segments:
+    if not segments and app_id is None:
         print(f"check: {url} names no /<id>/ path", file=sys.stderr)
         return 2
-    site = Site(base, segments[-1])
+    if segments and app_id is not None and segments[-1] != app_id:
+        print(
+            f"check: URL app id {segments[-1]!r} does not match --app {app_id}",
+            file=sys.stderr,
+        )
+        return 2
+    site = Site(base, app_id if app_id is not None else segments[-1])
     try:
         health = site.get("healthz")
         live = json.loads(health.body).get("revision", "")

@@ -148,11 +148,15 @@ def _check(args: argparse.Namespace) -> int:
     from . import check
 
     if args.url:
+        if args.repo or args.host:
+            return _fail("check URL cannot be combined with --repo or --host")
         if args.out is None:
             return _fail("check <url> needs --out FILE")
-        return check.run_remote(args.url, args.out)
+        return check.run_remote(args.url, args.out, app_id=args.app)
     if args.repo == args.host:
         return _fail("check needs exactly one of <url>, --repo or --host")
+    if args.repo and args.app is not None:
+        return _fail("check --app cannot be combined with --repo")
     if not (args.binding and args.machine):
         return _fail("check --repo and --host need --binding and --machine")
     try:
@@ -270,12 +274,16 @@ def build_parser() -> argparse.ArgumentParser:
     icons.set_defaults(handler=_icons)
 
     checker = commands.add_parser("check")
-    checker.add_argument("url", nargs="?")
+    checker.add_argument("url", nargs="?", help="site URL: /<id>/, or / with --app ID")
     checker.add_argument("--out", type=Path)
     checker.add_argument("--repo", action="store_true")
     checker.add_argument("--host", action="store_true")
     checker.add_argument("--lock-timeout", type=float, default=60.0)
-    checker.add_argument("--app")
+    checker.add_argument(
+        "--app",
+        metavar="ID",
+        help="app id for a root URL; must match the id in a pathed URL",
+    )
     checker.add_argument("--binding", type=Path)
     checker.add_argument("--machine")
     checker.add_argument("--dir", type=Path)
