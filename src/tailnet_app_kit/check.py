@@ -137,12 +137,15 @@ def _image_size(body: bytes) -> tuple[int, int] | None:
 class Site:
     base: str
     app_id: str
+    headers: Mapping[str, str] = field(default_factory=dict)
     pages: dict[str, Response] = field(default_factory=dict)
 
     def get(self, path: str) -> Response:
         url = urljoin(self.base, path)
         if url not in self.pages:
-            self.pages[url] = fetch(url)
+            self.pages[url] = (
+                fetch(url, headers=self.headers) if self.headers else fetch(url)
+            )
         return self.pages[url]
 
     def links(self) -> _Links:
@@ -645,24 +648,56 @@ def _host_wa1(target: HostTarget) -> dict[str, str]:
     )
 
 
+def _gateway_headers(row: AppRow) -> dict[str, str]:
+    key_file = dict(row.environment).get("AIH_GATEWAY_KEY_FILE", "").strip()
+    if not key_file:
+        return {}
+    try:
+        key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+    except OSError:
+        return {}
+    return {"X-Aih-Gateway": key} if key else {}
+
+
 def _host_wa2(target: HostTarget) -> dict[str, str]:
     try:
         config, _ = target.api.get_config()
     except serve.Unreachable as exc:
         return outcome(False, str(exc))
-    path = target.row.route
-    handler = serve.handler_at(config, path)
-    if handler != {"Proxy": target.upstream}:
-        return outcome(False, f"{path} maps to {handler!r}, not {target.upstream}")
-    for (web_key, other), value in serve.handlers(config).items():
-        mapped = other == path and web_key.endswith(serve.APPS_LISTENER)
-        if not mapped and serve._port_of(value.get("Proxy")) == target.row.port:
-            return outcome(
-                False, f"{web_key}{other} also maps to port {target.row.port}"
-            )
     if any((config.get("AllowFunnel") or {}).values()):
         return outcome(False, "Funnel is on for this origin")
-    return outcome(True, f"{path} -> {target.upstream} only, Funnel off")
+    path = target.row.route
+    handler = serve.handler_at(config, path)
+    if target.row.root:
+        if handler != {"Proxy": target.upstream}:
+            return outcome(False, f"{path} maps to {handler!r}, not {target.upstream}")
+        for (web_key, other), value in serve.handlers(config).items():
+            mapped = other == path and web_key.endswith(serve.APPS_LISTENER)
+            if not mapped and serve._port_of(value.get("Proxy")) == target.row.port:
+                return outcome(
+                    False, f"{web_key}{other} also maps to port {target.row.port}"
+                )
+        return outcome(True, f"{path} -> {target.upstream} only, Funnel off")
+    if handler is not None:
+        return outcome(
+            False,
+            f"direct Serve path {path} is open without sign-in ({handler!r}); route through apps-gateway only",
+        )
+    for (web_key, other), value in serve.handlers(config).items():
+        if serve._port_of(value.get("Proxy")) == target.row.port:
+            return outcome(
+                False,
+                f"{web_key}{other} maps directly to port {target.row.port} without sign-in",
+            )
+    if serve.handler_at(config, contract.ROOT_PATH) is None:
+        return outcome(
+            False,
+            f"no root gateway mapping at {contract.ROOT_PATH}; {path} is not reachable through apps-gateway",
+        )
+    return outcome(
+        True,
+        f"no direct Serve path for {path} or port {target.row.port}; routed through gateway, Funnel off",
+    )
 
 
 def _host_wa7(target: HostTarget) -> dict[str, str]:
@@ -741,15 +776,29 @@ def _host_wa9(target: HostTarget) -> dict[str, str]:
         config, _ = target.api.get_config()
     except serve.Unreachable as exc:
         return outcome(False, str(exc))
-    if serve.handler_at(config, target.row.route) != {"Proxy": target.upstream}:
-        return outcome(False, "the live Serve mapping differs from the generated one")
+    if target.row.root:
+        if serve.handler_at(config, target.row.route) != {"Proxy": target.upstream}:
+            return outcome(
+                False, "the live Serve mapping differs from the generated one"
+            )
+        return outcome(
+            True, "the installed units and the live mapping match a fresh generation"
+        )
+    if serve.handler_at(config, target.row.route) is not None:
+        return outcome(
+            False,
+            f"direct Serve mapping at {target.row.route} exists; non-root apps must route through apps-gateway only",
+        )
     return outcome(
-        True, "the installed units and the live mapping match a fresh generation"
+        True,
+        "the installed units and gateway-only Serve state match a fresh generation",
     )
 
 
-def _upstream_scope(port: int, app_id: str) -> tuple[object, object] | None:
-    site = Site(f"http://127.0.0.1:{port}/", app_id)
+def _upstream_scope(
+    port: int, app_id: str, headers: Mapping[str, str] | None = None
+) -> tuple[object, object] | None:
+    site = Site(f"http://127.0.0.1:{port}/", app_id, headers=dict(headers or {}))
     try:
         href = site.links().manifest
         if not href:
@@ -762,7 +811,8 @@ def _upstream_scope(port: int, app_id: str) -> tuple[object, object] | None:
 
 
 def _host_wa12(target: HostTarget) -> dict[str, str]:
-    before = _upstream_scope(target.row.port, target.app_id)
+    headers = _gateway_headers(target.row)
+    before = _upstream_scope(target.row.port, target.app_id, headers=headers)
     if before is None:
         return outcome(False, "the upstream serves no manifest")
     previous = _main_pid(target)
@@ -770,7 +820,7 @@ def _host_wa12(target: HostTarget) -> dict[str, str]:
     _systemctl("restart", target.unit)
     if not _replaced(target, previous):
         return outcome(False, "the app did not answer after a restart")
-    after = _upstream_scope(target.row.port, target.app_id)
+    after = _upstream_scope(target.row.port, target.app_id, headers=headers)
     if after != before:
         return outcome(
             False,
@@ -786,16 +836,29 @@ def _host_wa12(target: HostTarget) -> dict[str, str]:
 
 
 def _shell_health(target: HostTarget) -> tuple[str | None, str]:
-    try:
-        config, _ = target.api.get_config()
-    except serve.Unreachable as exc:
-        return None, str(exc)
-    shell = (serve.handler_at(config, contract.ROOT_PATH) or {}).get("Proxy")
-    if not shell:
-        return None, f"no shell is served at {contract.ROOT_PATH}"
+    root_row = next(
+        (
+            row
+            for row in target.binding.rows
+            if row.root and target.machine in row.machines
+        ),
+        None,
+    )
+    if root_row is not None:
+        shell = f"http://127.0.0.1:{root_row.port}"
+        headers = _gateway_headers(root_row)
+    else:
+        try:
+            config, _ = target.api.get_config()
+        except serve.Unreachable as exc:
+            return None, str(exc)
+        shell = (serve.handler_at(config, contract.ROOT_PATH) or {}).get("Proxy")
+        if not shell:
+            return None, f"no shell is served at {contract.ROOT_PATH}"
+        headers = {}
     url = f"{shell.rstrip('/')}{contract.SHELL_APPS_PATH}"
     try:
-        listed = json.loads(fetch(url).body)
+        listed = json.loads(fetch(url, headers=headers).body)
         row = next(item for item in listed if item.get("id") == target.app_id)
     except (FetchError, ValueError, TypeError, AttributeError) as exc:
         return None, f"{url} gave no app list: {exc}"

@@ -440,7 +440,6 @@ class Deployment:
             self.shell.forced = "unhealthy"
         handlers = {
             "/": f"http://127.0.0.1:{self.shell.port}",
-            f"/{APP}": f"http://127.0.0.1:{self.port}",
         }
         if "WA-2" in breaks:
             handlers["/alias"] = f"http://127.0.0.1:{self.port}"

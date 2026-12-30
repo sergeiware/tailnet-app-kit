@@ -330,3 +330,33 @@ def test_given_a_wrong_front_port_when_loaded_then_validation_refuses_it(
     path.write_text(path.read_text().replace("alert_command", f"{keys}\nalert_command"))
     with pytest.raises(BindingError, match=problem):
         load_binding(path)
+
+
+@pytest.mark.parametrize(
+    ("handlers", "wa2_passed"),
+    [
+        ({"/": f"http://127.0.0.1:{GATEWAY_PORT}"}, True),
+        ({"/": f"http://127.0.0.1:{GATEWAY_PORT}", f"/{SHELL}": f"http://127.0.0.1:{SHELL_PORT}"}, False),
+        ({"/": f"http://127.0.0.1:{GATEWAY_PORT}", "/alias": f"http://127.0.0.1:{SHELL_PORT}"}, False),
+        ({}, False),
+    ],
+    ids=["gateway-only", "direct-app-path-fails", "direct-port-alias-fails", "no-root-gateway-fails"],
+)
+def test_given_non_root_app_when_host_wa2_runs_then_direct_serve_path_fails(
+    tmp_path, handlers, wa2_passed
+):
+    stub = LocalAPIStub(config_with(handlers)).start()
+    try:
+        target = check.load_host_target(
+            load_binding(_binding(tmp_path, root=False)),
+            SHELL,
+            "example-host",
+            stub.socket_path,
+            tmp_path / "systemd",
+            "tailnet-app-kit",
+            "user",
+        )
+        result = check.HOST_CHECKS["WA-2"](target)
+        assert (result["result"] == "pass") is wa2_passed, result
+    finally:
+        stub.stop()
