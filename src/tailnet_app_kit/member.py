@@ -251,7 +251,15 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def run_member(app: object, *, host: str | None = None) -> None:
+GRACEFUL_SHUTDOWN_SECONDS = 5
+
+
+def run_member(
+    app: object,
+    *,
+    host: str | None = None,
+    timeout_graceful_shutdown: int = GRACEFUL_SHUTDOWN_SECONDS,
+) -> None:
     bind = host or os.environ.get(contract.HOST_ENV) or "127.0.0.1"
     if not _is_loopback(bind):
         print(
@@ -268,7 +276,13 @@ def run_member(app: object, *, host: str | None = None) -> None:
         raise SystemExit(2)
     import uvicorn
 
-    uvicorn.run(app, host=bind, port=int(port_value), log_level="warning")
+    uvicorn.run(
+        app,
+        host=bind,
+        port=int(port_value),
+        log_level="warning",
+        timeout_graceful_shutdown=timeout_graceful_shutdown,
+    )
 
 
 def _route_paths(app: object) -> list[str]:

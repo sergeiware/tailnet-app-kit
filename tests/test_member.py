@@ -284,3 +284,46 @@ def test_gateway_key_file_keeps_healthz_open_under_root_path(
     client = TestClient(create_app(declaration_path), root_path="/app")
     assert client.get(contract.HEALTH_PATH).status_code == 200
     assert client.get("/").status_code == 403
+
+
+def test_given_open_live_stream_when_member_receives_sigterm_then_it_exits_within_limit(
+    tmp_path,
+):
+    import signal
+    import time
+    import urllib.request
+
+    declaration = write_declaration(tmp_path / "app")
+    port = free_port()
+    env = {
+        **os.environ,
+        "FIXTURE_DECLARATION": str(declaration),
+        "FIXTURE_LIVE": "1",
+        contract.PORT_ENV: str(port),
+        contract.STATE_DIR_ENV: str(tmp_path / "state"),
+        contract.REVISION_ENV: "rev-1",
+    }
+    process = managed_spawn(  # fleet-testkit: allow process boundary is the subject: verifies real uvicorn graceful shutdown with an open SSE stream
+        [sys.executable, str(TESTS / "fixture_app.py")],
+        env=env,
+        capture_output=True,
+    )
+    stream = None
+    try:
+        assert wait_healthz(port)["status"] == "ok"
+        stream = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/events", timeout=5
+        )
+        first_line = stream.readline()
+        assert first_line.startswith(b"event:")
+        started = time.monotonic()
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=10)
+        elapsed = time.monotonic() - started
+        assert process.returncode in {0, -signal.SIGTERM}
+        assert elapsed < 10.0
+    finally:
+        if stream is not None:
+            stream.close()
+        stop_process(process)
+    assert wait_until(lambda: not port_listening(port), timeout=5.0)

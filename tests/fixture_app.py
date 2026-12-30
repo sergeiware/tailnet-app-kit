@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from tailnet_app_kit.live import CachedReader, attach_live
 from tailnet_app_kit.member import attach_member, run_member
 
 
@@ -53,6 +54,8 @@ def create_app(
     if dependency_file is not None:
         checks["pr-cache"] = dependency_file.exists
     attach_member(app, declaration, dependency_checks=checks, allowlist=allowlist)
+    if os.environ.get("FIXTURE_LIVE"):
+        attach_live(app, CachedReader(lambda: {"value": 1}, interval_seconds=5))
     if drop_header is not None:
 
         @app.middleware("http")
