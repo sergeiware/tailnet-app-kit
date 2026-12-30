@@ -50,7 +50,11 @@ def serve(
     action: str = "apply",
     app: str = "fleet-ops",
     *extra: str,
+    allow_direct_serve: bool = True,
 ):
+    direct_flag = (
+        ("--allow-direct-serve",) if action == "apply" and allow_direct_serve else ()
+    )
     return run_cli(
         "serve",
         action,
@@ -62,12 +66,22 @@ def serve(
         "example-host",
         "--socket",
         stub.socket_path,
+        *direct_flag,
         *extra,
     )
 
 
 def _others(config: dict, path: str) -> dict:
     return {p: h for p, h in config["Web"][WEB_KEY]["Handlers"].items() if p != path}
+
+
+def test_non_root_serve_apply_is_refused_by_default_without_writing(stub, binding):
+    before = json.loads(stub.canonical())
+    result = serve(stub, binding, "apply", "fleet-ops", allow_direct_serve=False)
+    assert result.returncode == 3
+    assert "sign-in gateway" in result.stderr
+    assert stub.config == before
+    assert stub.posts == 0
 
 
 def test_given_two_apps_and_the_shell_when_applied_then_one_conditional_post_adds_only_the_path(
@@ -253,6 +267,7 @@ def test_given_a_missing_socket_when_applied_then_exit_8_names_it(tmp_path, bind
         "example-host",
         "--socket",
         str(socket_path),
+        "--allow-direct-serve",
     )
     assert result.returncode == 8
     assert f"LocalAPI socket {socket_path} does not exist" in result.stderr
@@ -295,6 +310,7 @@ def test_given_two_applies_for_different_apps_together_when_run_then_both_routes
         "tailnet_app_kit",
         "serve",
         "apply",
+        "--allow-direct-serve",
         "--binding",
         str(binding),
         "--machine",
