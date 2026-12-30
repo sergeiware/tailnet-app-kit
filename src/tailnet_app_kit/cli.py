@@ -64,17 +64,29 @@ def _serve(args: argparse.Namespace) -> int:
         lock_path = binding.lock_path(args.machine)
     except BindingError as exc:
         return _fail(str(exc))
-    action = serve.apply if args.serve_command == "apply" else serve.remove
-    outcome = action(
-        serve.LocalAPI(args.socket),
-        app_id=args.app,
-        port=row.port,
-        state_dir=state_dir,
-        lock_path=lock_path,
-        lock_timeout=args.lock_timeout,
-        root=row.root,
-        front_port=row.front_port,
-    )
+    if args.serve_command == "apply":
+        outcome = serve.apply(
+            serve.LocalAPI(args.socket),
+            app_id=args.app,
+            port=row.port,
+            state_dir=state_dir,
+            lock_path=lock_path,
+            lock_timeout=args.lock_timeout,
+            root=row.root,
+            front_port=row.front_port,
+            allow_direct_serve=args.allow_direct_serve,
+        )
+    else:
+        outcome = serve.remove(
+            serve.LocalAPI(args.socket),
+            app_id=args.app,
+            port=row.port,
+            state_dir=state_dir,
+            lock_path=lock_path,
+            lock_timeout=args.lock_timeout,
+            root=row.root,
+            front_port=row.front_port,
+        )
     stream = sys.stdout if outcome.code == 0 else sys.stderr
     print(f"serve {args.serve_command}: {outcome.message}", file=stream)
     return outcome.code
@@ -246,6 +258,12 @@ def build_parser() -> argparse.ArgumentParser:
         _binding_args(sub)
         sub.add_argument("--socket", default="/var/run/tailscale/tailscaled.sock")
         sub.add_argument("--lock-timeout", type=float, default=60.0)
+        if name == "apply":
+            sub.add_argument(
+                "--allow-direct-serve",
+                action="store_true",
+                help="explicitly allow publishing a non-root app outside the sign-in gateway",
+            )
         sub.set_defaults(handler=_serve)
 
     registry_parser = commands.add_parser("registry")

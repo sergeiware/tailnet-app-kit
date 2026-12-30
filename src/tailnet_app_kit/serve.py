@@ -358,7 +358,15 @@ def apply(
     lock_timeout: float = LOCK_TIMEOUT_SECONDS,
     root: bool = False,
     front_port: int | None = None,
+    allow_direct_serve: bool = False,
 ) -> Outcome:
+    if not root and not allow_direct_serve:
+        return Outcome(
+            CONFLICT,
+            f"/{app_id} is a non-root app; serve it behind the sign-in gateway "
+            "instead of publishing a direct tailscale serve path "
+            "(pass --allow-direct-serve only for an explicit non-gateway setup)",
+        )
     run = _Run(api, app_id, port, state_dir, root, front_port)
 
     def action() -> Outcome:
