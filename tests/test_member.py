@@ -257,3 +257,19 @@ def test_given_loopback_bind_when_app_starts_then_it_answers_healthz(tmp_path):
     finally:
         stop_process(process)
     assert wait_until(lambda: not port_listening(port), timeout=5.0)
+
+
+def test_gateway_key_file_enforces_header_on_member_routes(
+    declaration_path, port_env, tmp_path, monkeypatch
+):
+    key_file = tmp_path / "gateway-key"
+    key_file.write_text("secret-gateway-token-123\n", encoding="utf-8")
+    monkeypatch.setenv("AIH_GATEWAY_KEY_FILE", str(key_file))
+    client = TestClient(create_app(declaration_path))
+    assert client.get(contract.HEALTH_PATH).status_code == 200
+    assert client.get("/").status_code == 403
+    assert client.get("/", headers={"X-Aih-Gateway": "wrong"}).status_code == 403
+    assert (
+        client.get("/", headers={"X-Aih-Gateway": "secret-gateway-token-123"}).status_code
+        == 200
+    )
