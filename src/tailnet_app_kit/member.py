@@ -126,7 +126,9 @@ class _HeadersMiddleware:
                 message = {**message, "headers": kept + extra}
             await send(message)
 
-        path = scope.get("path", "")
+        root_path = scope.get("root_path", "")
+        raw_path = scope.get("path", "")
+        path = raw_path.removeprefix(root_path) if root_path else raw_path
         gateway_key_file = os.environ.get("AIH_GATEWAY_KEY_FILE", "").strip()
         if gateway_key_file and path not in self.open_paths:
             provided = ""

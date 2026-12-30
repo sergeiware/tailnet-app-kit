@@ -273,3 +273,14 @@ def test_gateway_key_file_enforces_header_on_member_routes(
         client.get("/", headers={"X-Aih-Gateway": "secret-gateway-token-123"}).status_code
         == 200
     )
+
+
+def test_gateway_key_file_keeps_healthz_open_under_root_path(
+    declaration_path, port_env, tmp_path, monkeypatch
+):
+    key_file = tmp_path / "gateway-key"
+    key_file.write_text("secret-gateway-token-123\n", encoding="utf-8")
+    monkeypatch.setenv("AIH_GATEWAY_KEY_FILE", str(key_file))
+    client = TestClient(create_app(declaration_path), root_path="/app")
+    assert client.get(contract.HEALTH_PATH).status_code == 200
+    assert client.get("/").status_code == 403
