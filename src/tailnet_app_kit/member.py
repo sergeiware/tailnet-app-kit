@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import ipaddress
 import json
 import os
@@ -125,7 +126,39 @@ class _HeadersMiddleware:
                 message = {**message, "headers": kept + extra}
             await send(message)
 
-        if self.allowlist is not None and scope.get("path", "") not in self.open_paths:
+        path = scope.get("path", "")
+        gateway_key_file = os.environ.get("AIH_GATEWAY_KEY_FILE", "").strip()
+        if gateway_key_file and path not in self.open_paths:
+            provided = ""
+            for key, value in scope.get("headers", []):
+                if key.lower() == b"x-aih-gateway":
+                    provided = value.decode("latin-1").strip()
+            try:
+                expected = (
+                    Path(gateway_key_file)
+                    .expanduser()
+                    .read_text(encoding="utf-8")
+                    .strip()
+                )
+            except OSError:
+                expected = ""
+            if not expected or not hmac.compare_digest(provided, expected):
+                await send_with_headers(
+                    {
+                        "type": "http.response.start",
+                        "status": 403,
+                        "headers": [(b"content-type", b"text/plain; charset=utf-8")],
+                    }
+                )
+                await send(
+                    {
+                        "type": "http.response.body",
+                        "body": b"forbidden: gateway key is required\n",
+                    }
+                )
+                return
+
+        if self.allowlist is not None and path not in self.open_paths:
             login = None
             for key, value in scope.get("headers", []):
                 if key.lower() == contract.IDENTITY_HEADER.lower().encode("latin-1"):
